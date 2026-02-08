@@ -23,6 +23,7 @@ if __name__ == '__main__':
   heuristic_local = False
   heuristic_init = False
   num_room_attempts = 6
+  check_admission_solutions_feasible = False
 
   i = 1
   while i < len(sys.argv):
@@ -43,6 +44,8 @@ if __name__ == '__main__':
       heuristic_local = True
     elif arg == '-hinit':
       heuristic_init = True
+    elif arg == '-acheck':
+      check_admission_solutions_feasible = True
     elif instance_file_name is None:
       instance_file_name = arg
     elif output_file_name is None:
@@ -59,6 +62,6 @@ if __name__ == '__main__':
     sys.exit(1)
 
   instance = Instance(instance_file_name)
-  solve(instance, output_file_name, length_total, length_final_phase, num_room_attempts, heuristic_local, heuristic_init)
+  solve(instance, output_file_name, length_total, length_final_phase, num_room_attempts, heuristic_local, heuristic_init, check_admission_solutions_feasible)
 
 

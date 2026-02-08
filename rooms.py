@@ -6,6 +6,100 @@ from data import *
 from theaters import *
 from ortools.sat.python import cp_model
 
+def check_room_feasible(instance, algo, patients_day):
+  print(f'LBBD: Feasibility check.', flush=True)
+  model = cp_model.CpModel()
+
+  guests_day = { o:0 for o in instance.occupants } | patients_day
+
+  var_guest_absent = {}
+  var_guest_room = {}
+  for g in guests_day:
+    g_data = instance.guests[g]
+    if g_data.is_occupant:
+      for r in instance.rooms:
+        var_guest_room[g,r] = 0
+      var_guest_room[g,g_data.room] = 1        
+    else:
+      for r in instance.rooms:
+        if r in g_data.incompatible_rooms:
+          var_guest_room[g,r] = 0
+        else:
+          var_guest_room[g,r] = model.new_bool_var(f'PatRoom_{g}_in_{r}')
+      var_guest_absent[g] = model.new_bool_var(f'PatAbsent_{g}')
+
+  var_room_day_genderA = {}
+  for r in instance.rooms:
+    for d in instance.days:
+      var_room_day_genderA[r,d] = model.new_bool_var(f'RoomDayGenderA_in_{r}_on_{d}')
+
+  # Every patient is assigned to exactly one room if present.
+  cons_assign = {}
+  for g,d in guests_day.items():
+    g_data = instance.guests[g]
+    if not g_data.is_occupant:
+      model.add_exactly_one( [ var_guest_room[g,r] for r in instance.rooms ] + [ var_guest_absent[g] ] )
+
+  def guest_stay(g):
+    d_first = guests_day[g]
+    d_beyond = min(instance.numDays, d_first + instance.guests[g].length_of_stay)
+    return range(d_first, d_beyond)
+
+
+  # Gender restrictions
+  for r,r_data in instance.rooms.items():
+    for d in instance.days:
+      model.add( sum( var_guest_room[g,r] for g in guests_day if d in guest_stay(g) and instance.guests[g].gender == 'A' ) <= r_data.capacity * var_room_day_genderA[r,d] )
+      model.add( sum( var_guest_room[g,r] for g in guests_day if d in guest_stay(g) and instance.guests[g].gender == 'B' ) + r_data.capacity * var_room_day_genderA[r,d] <= r_data.capacity )
+
+  # Initially, all guests are present.
+  for g,var in var_guest_absent.items():
+    var.proto.domain[:] = []
+    var.proto.domain.extend( cp_model.Domain(0, 0).FlattenedIntervals() )
+
+  solver = cp_model.CpSolver()
+  solver.parameters.num_workers = 8
+  solver.parameters.log_search_progress = False
+#      time_limit = min(self._time_limit, algo.remaining_time_parallel())
+#  solver.parameters.max_time_in_seconds = 1.0
+#      guests_room_list = []
+#      solverCallback = ObjectiveSolutionPrinter(instance, algo, guests_room_list, var_guest_room)
+  status = solver.solve(model)
+  if status == cp_model.OPTIMAL:
+    print(f'LBBD: Feasible.', flush=True)
+    return
+  if status != cp_model.INFEASIBLE:
+    print(f'LBBD: Not infeasible.', flush=True)
+    return
+  print(f'LBBD: Infeasible.', flush=True)
+  
+#  cons_guest_absent = {}
+  guests = sorted(var_guest_absent.keys(), key=lambda g: tuple(guest_stay(g)) )
+  remaining_guests = set(guests)
+  if True:
+    print(f'Admission solution is INFEASIBLE. Searching minimum conflicting patient subset among {len(var_guest_absent)}.', flush=True)
+    solver.parameters.max_time_in_seconds = 1.0
+    for g in guests:
+      var_guest_absent[g].proto.domain[:] = []
+      var_guest_absent[g].proto.domain.extend( cp_model.Domain(1, 1).FlattenedIntervals() )
+      solver.solve(model)
+      status = solver.solve(model)
+      if status != cp_model.INFEASIBLE:
+        var_guest_absent[g].proto.domain[:] = []
+        var_guest_absent[g].proto.domain.extend( cp_model.Domain(0, 0).FlattenedIntervals() )
+      else:
+        remaining_guests.discard(g)
+    print(f'Minimal conflicting patient set consists of {len(remaining_guests)} patients: {",".join(map(str, remaining_guests))}', flush=True)
+  else:
+    #print(f'No-good conflicting patient set consists of {len(remaining_guests)} patients: {",".join(map(str, remaining_guests))}')
+    pass
+    
+  return remaining_guests
+
+  
+
+
+
 class RoomsThread(threading.Thread):
 
   def __init__(self, instance, algo, max_num_solutions, time_limit, *arg, **kwargs):
@@ -399,12 +493,4 @@ class GRASPRoomsThread(threading.Thread):
           infeas,total = algo.event_room_infeasible(adm_sol)
           sys.stderr.write(f'AROOM: Room allocation was infeasible: {infeas}/{total} infeasible.\n')
           sys.stderr.flush()     
-
-
-
-      
-
-
-
-
 

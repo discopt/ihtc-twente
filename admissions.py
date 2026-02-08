@@ -4,6 +4,7 @@ import time
 from gurobipy import *
 from data import *
 from solution import *
+from rooms import check_room_feasible
 
 def isFixedVar(var):
   return isinstance(var, int)
@@ -50,7 +51,7 @@ class AdmissionsThread(threading.Thread):
     total_nurse_capacities = instance.getTotalNurseCapacities()
 
     print(f'ADM{self._label}: Starting to solve MIP with a time limit of {self._time_limit:.1f}s.', flush=True)
-    
+
     env = Env("", params = {'outputflag': 0, 'threads': 1, 'timelimit': self._time_limit})
     model = Model("Admissions", env=env)
     model._instance = instance
@@ -124,6 +125,8 @@ class AdmissionsThread(threading.Thread):
         model._var_theater_opening[d,cap] = model.addVar(name=f'TheaterOpening_{d}_{cap}', ub=theater_capacities[cap], vtype=GRB.INTEGER)
 #    sys.stderr.write(f'ADM{self._label}: #theater-opening variables: {len(model._var_theater_opening)}\n')
 
+    model._var_feasible = model.addVar(name='feasible')
+
     model.update()
 
 #    sys.stderr.write(f'ADM{self._label}: #variables: {model.numVars}\n')
@@ -194,6 +197,7 @@ class AdmissionsThread(threading.Thread):
     objective += quicksum( instance.weights['nurse_eccessive_workload'] * model._var_shift_workload_excess[s] for s in instance.shifts )
     objective += quicksum( cost * model._var_patient_day[key] for key,cost in self._patients_days_care_bound.items() )
     objective += instance.weights['open_operating_theater'] * quicksum( model._var_theater_opening.values() )
+    objective += 100000 * model._var_feasible
     model.setObjective(objective)
 
     if self._initial_solution is not None:
@@ -219,20 +223,49 @@ class AdmissionsThread(threading.Thread):
 
       instance = model._instance
       if where == GRB.Callback.MIPSOL:
-        objectiveValue = model.cbGet(GRB.Callback.MIPSOL_OBJ)
+#        objectiveValue = model.cbGet(GRB.Callback.MIPSOL_OBJ)
         lower_bound = model.cbGet(GRB.Callback.MIPSOL_OBJBND)
-        keys = [ key for key,var in model._var_patient_day.items() if not isFixedVar(var) ]
-        vals = model.cbGetSolution( [ var for var in model._var_patient_day.values() if not isFixedVar(var) ] )
-        patients_day = dict( [ key for key,val in zip(keys, vals) if val > 0.5 ] )
-        keys = [ key for key,var in model._var_shift_workload_excess.items() if not isFixedVar(var) ]
-        vals = model.cbGetSolution( [ var for var in model._var_shift_workload_excess.values() if not isFixedVar(var) ] )
-        shifts_workload = dict( [ (key,int(val + 0.5)) for key,val in zip(keys, vals) if val > 0.01 ] )
-        keys = [ key for key,var in model._var_theater_opening.items() if not isFixedVar(var) ]
-        vals = model.cbGetSolution( [ var for var in model._var_theater_opening.values() if not isFixedVar(var) ] )
-        shifts_theater = dict( [ (key,int(val + 0.5)) for key,val in zip(keys, vals) if val > 0.01 ] )
+        keys1 = [ key for key,var in model._var_patient_day.items() if not isFixedVar(var) ]
+        vals1 = model.cbGetSolution( [ var for var in model._var_patient_day.values() if not isFixedVar(var) ] )
+        patients_day = dict( [ key for key,val in zip(keys1, vals1) if val > 0.5 ] )
+        keys2 = [ key for key,var in model._var_shift_workload_excess.items() if not isFixedVar(var) ]
+        vals2 = model.cbGetSolution( [ var for var in model._var_shift_workload_excess.values() if not isFixedVar(var) ] )
+        shifts_workload = dict( [ (key,int(val + 0.5)) for key,val in zip(keys2, vals2) if val > 0.01 ] )
+        keys3 = [ key for key,var in model._var_theater_opening.items() if not isFixedVar(var) ]
+        vals3 = model.cbGetSolution( [ var for var in model._var_theater_opening.values() if not isFixedVar(var) ] )
+        shifts_theater = dict( [ (key,int(val + 0.5)) for key,val in zip(keys3, vals3) if val > 0.01 ] )
+ 
+#        remaining_patients = None
+#        if self._algo.check_admission_solutions_feasible:
+#          remaining_patients = check_room_feasible(model._instance, self._algo, patients_day)
+#          if remaining_patients is not None:
+#           print(remaining_patients)
+#            model.cbLazy( sum( model._var_patient_day[ p, patients_day[p] ] for p in remaining_patients ) <= len(remaining_patients) - 1 )
+#print(f'Adding {sum( model._var_patient_day[ p, patients_day[p] ] for p in remaining_patients ) <= len(remaining_patients) - 1}')
 
+#        if remaining_patients is None:
         solution = self._algo.create_admission_solution(self._room_capacity_reduction, patients_day, self._patients_days_care_bound)
         print(f'ADM{self._label}: {solution}; dual bound: {lower_bound}', flush=True)
+
+        if self._algo.check_admission_solutions_feasible and model.cbGetSolution( model._var_feasible) < 0.99:
+          # Cut off current solution
+#          print(f'Indicator is 0. Assigned patients = {patients_day}')
+          keys4 = [ key for key,var in model._var_patient_unscheduled.items() if not isFixedVar(var) ]
+          vals4 = model.cbGetSolution( [ var for var in model._var_patient_unscheduled.values() if not isFixedVar(var) ] )
+          unscheduled_patients = [ key for key,val in zip(keys4, vals4) if val > 0.5 ]
+          model.cbLazy( sum( model._var_patient_day[ p, patients_day[p] ] for p in patients_day ) + sum( model._var_patient_unscheduled[p] for p in unscheduled_patients ) <= len(patients_day) + len( unscheduled_patients ) - 1 + model._var_feasible  )
+
+          # But also supply the feasible one.
+          all_vars = model.getVars()
+          all_vals = model.cbGetSolution(all_vars)
+          for i in range(len(all_vars)):
+            if all_vars[i].varName == model._var_feasible.varName:
+              all_vals[i] = 1.0
+          model.cbSetSolution( all_vars, all_vals )
+          model.cbUseSolution()
+        else:
+#          print(f'Indicator = {model.cbGetSolution( model._var_feasible)}')
+          pass
 
       elif where == GRB.Callback.MIP:
         lower_bound = model.cbGet(GRB.Callback.MIP_OBJBND)
@@ -246,6 +279,7 @@ class AdmissionsThread(threading.Thread):
           self._algo._best_lower_bound = lower_bound
           print(f'Updating global lower bound to {lower_bound}.', flush=True)
 
+    model.params.lazyConstraints = 1
     model.optimize(solverCallback)
 
     print(f'ADM{self._label}: Solving stopped.', flush=True)

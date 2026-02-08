@@ -11,7 +11,7 @@ from final import *
 
 class Algorithm:
 
-  def __init__(self, instance, output_file_name, max_room_infeasible_count, max_num_incumbents, time_limit_parallel, time_limit_total):
+  def __init__(self, instance, output_file_name, max_room_infeasible_count, max_num_incumbents, time_limit_parallel, time_limit_total, check_admission_solutions_feasible):
     self._instance = instance
     self._output_file_name = output_file_name
     self._time_started = time.time()
@@ -48,6 +48,8 @@ class Algorithm:
     # Lower bound
     self._best_lower_bound = 0.0
 
+    self._check_admission_solutions_feasible = check_admission_solutions_feasible
+
   def create_admission_solution(self, room_capacity_reduction, patients_day, patients_days_care_bound):
     with self._admission_solutions_lock:
       data = AdmissionSolution(room_capacity_reduction, patients_day, self.current_time())
@@ -61,6 +63,12 @@ class Algorithm:
       else:
         data = self._admission_solutions_data[sol]
       return data
+
+  def remove_admission_solution(self, solution):
+    with self._admission_solutions_lock:
+      del self._admission_solutions_data[solution.label]
+      del self._data_admission_solution[solution]
+      self._unprocessed_admission_solutions.remove(solution.label)
 
   def find_best_admission_solution(self):
     # TODO: Add room_capacity_reduction parameter to filter out only relevant solutions.
@@ -157,6 +165,10 @@ class Algorithm:
       return min_data
 
   @property
+  def check_admission_solutions_feasible(self):
+    return self._check_admission_solutions_feasible
+
+  @property
   def best_lower_bound(self):
     return self._best_lower_bound
 
@@ -233,7 +245,7 @@ class CareCostsThread(threading.Thread):
         print(e)
       self._queue.task_done()
 
-def solve(instance, output_file_name, length_total, length_final_phase, num_room_attempts, heuristic_local, heuristic_init):
+def solve(instance, output_file_name, length_total, length_final_phase, num_room_attempts, heuristic_local, heuristic_init, check_admission_solutions_feasible):
   num_care_cost_threads = 3
   num_final_threads = 4
   rooms_time_limit = 5.0
@@ -241,7 +253,7 @@ def solve(instance, output_file_name, length_total, length_final_phase, num_room
   nurses_time_limit = 15.0
   max_num_incumbents = 100
 
-  algo = Algorithm(instance, output_file_name, num_room_attempts, max_num_incumbents, length_total - length_final_phase, length_total)
+  algo = Algorithm(instance, output_file_name, num_room_attempts, max_num_incumbents, length_total - length_final_phase, length_total, check_admission_solutions_feasible)
 
   # Dictionary for lower bound on care costs for patient/day combinations.
   patients_days_care_bound = {}
