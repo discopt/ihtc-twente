@@ -233,7 +233,7 @@ class CareCostsThread(threading.Thread):
         print(e)
       self._queue.task_done()
 
-def solve(instance, output_file_name, length_total, length_final_phase, num_room_attempts, heuristic_local, heuristic_init):
+def solve(instance, output_file_name, length_total, length_final_phase, num_room_attempts, heuristic_local, heuristic_init, eval_sa):
   num_care_cost_threads = 3
   num_final_threads = 4
   rooms_time_limit = 5.0
@@ -328,7 +328,7 @@ def solve(instance, output_file_name, length_total, length_final_phase, num_room
 
   final_queue = queue.Queue()
   for sol in algo.incumbents:
-    final_queue.put_nowait( FinalNursesTask(sol) )
+    final_queue.put_nowait( FinalNursesTask(sol, eval_sa) )
 
   # Start threads for final solutions.
   for thread_index in range(num_final_threads):

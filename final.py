@@ -25,9 +25,11 @@ def evalVar(var):
 
 class FinalNursesTask:
 
-  def __init__(self, sol, *arg, **kwargs):
+  def __init__(self, sol, eval_sa, *arg, **kwargs):
     self._solution = sol
     self._best_objective_value = float('inf')
+    self._eval_sa = eval_sa
+    self._best_sol = None
     super().__init__(*arg, **kwargs)
 
   def event_solution(self, instance, algo, room_shift_nurse):
@@ -572,7 +574,7 @@ class FinalNursesTask:
 
     env = Env("", params = {
       'outputflag': 0,
-      'timeLimit': max(0.0, algo.remaining_time_total()),
+      'timeLimit': self._eval_sa if self._eval_sa else max(0.0, algo.remaining_time_total()),
       'threads': 1,
       'method': 2, 
 #      'heuristics': 0.5 if len(instance.days) > 21 else 0.05,
@@ -703,7 +705,7 @@ class FinalNursesTask:
 
     def solver_callback(model, where):
 
-      if algo.remaining_time_total() < 0.1:
+      if not self._eval_sa and algo.remaining_time_total() < 0.1:
         model.terminate()
 
       best_bound = None
@@ -737,7 +739,14 @@ class FinalNursesTask:
 #          if new_best != old_best:
 #            print(f'Callback SA: {old_best} -> {new_best}; MIP was {old_best_mip} -> {new_best_mip}')
 
+    sa_primal = room_sol.costs_total
+
     model.optimize( solver_callback )
+
+    if self._eval_sa:
+      mip_primal =  room_sol.costs_total
+      dual_bound = model.objBound
+      print(f'Solution qualities: SA: {sa_primal}, MIP: {mip_primal}, LB: {dual_bound}', flush=True) 
 
     if not model.solCount:
       if model.status == GRB.INTERRUPTED:
@@ -1810,7 +1819,7 @@ class FinalNursesTask:
 
   def run(self, thread_index, instance, algo):
 
-    print(f'FIN{thread_index}: Solving for {self._solution}. Remaining time: {algo.remaining_time_total():.1f}s.', flush=True)
+    print(f'FIN{thread_index}: Solving for {self._solution}. Remaining main time: {algo.remaining_time_total():.1f}s. Evaluation time: {self._eval_sa}', flush=True)
 
 #    self.solve_with_roomwisecare(instance, algo, self._solution, True)
 #    self.solve_with_restricted_guestwisecare(instance, algo, self._solution, True)
