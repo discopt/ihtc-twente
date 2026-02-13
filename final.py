@@ -715,7 +715,7 @@ class FinalNursesTask:
         best_bound = model.cbGet(GRB.Callback.MIPSOL_OBJBND)
       if where == GRB.Callback.MIP:
         best_bound = model.cbGet(GRB.Callback.MIP_OBJBND)
-      if best_bound is not None:
+      if not self._eval_sa and best_bound is not None:
 #        print(f'Checking bound {best_bound} vs. {algo.final_incumbent_cost}')
         if best_bound >= algo.final_incumbent_cost:
 #          print(f'Aborting!')
