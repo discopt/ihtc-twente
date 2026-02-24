@@ -6,100 +6,6 @@ from data import *
 from theaters import *
 from ortools.sat.python import cp_model
 
-def check_room_feasible(instance, algo, patients_day):
-  print(f'LBBD: Feasibility check.', flush=True)
-  model = cp_model.CpModel()
-
-  guests_day = { o:0 for o in instance.occupants } | patients_day
-
-  var_guest_absent = {}
-  var_guest_room = {}
-  for g in guests_day:
-    g_data = instance.guests[g]
-    if g_data.is_occupant:
-      for r in instance.rooms:
-        var_guest_room[g,r] = 0
-      var_guest_room[g,g_data.room] = 1        
-    else:
-      for r in instance.rooms:
-        if r in g_data.incompatible_rooms:
-          var_guest_room[g,r] = 0
-        else:
-          var_guest_room[g,r] = model.new_bool_var(f'PatRoom_{g}_in_{r}')
-      var_guest_absent[g] = model.new_bool_var(f'PatAbsent_{g}')
-
-  var_room_day_genderA = {}
-  for r in instance.rooms:
-    for d in instance.days:
-      var_room_day_genderA[r,d] = model.new_bool_var(f'RoomDayGenderA_in_{r}_on_{d}')
-
-  # Every patient is assigned to exactly one room if present.
-  cons_assign = {}
-  for g,d in guests_day.items():
-    g_data = instance.guests[g]
-    if not g_data.is_occupant:
-      model.add_exactly_one( [ var_guest_room[g,r] for r in instance.rooms ] + [ var_guest_absent[g] ] )
-
-  def guest_stay(g):
-    d_first = guests_day[g]
-    d_beyond = min(instance.numDays, d_first + instance.guests[g].length_of_stay)
-    return range(d_first, d_beyond)
-
-
-  # Gender restrictions
-  for r,r_data in instance.rooms.items():
-    for d in instance.days:
-      model.add( sum( var_guest_room[g,r] for g in guests_day if d in guest_stay(g) and instance.guests[g].gender == 'A' ) <= r_data.capacity * var_room_day_genderA[r,d] )
-      model.add( sum( var_guest_room[g,r] for g in guests_day if d in guest_stay(g) and instance.guests[g].gender == 'B' ) + r_data.capacity * var_room_day_genderA[r,d] <= r_data.capacity )
-
-  # Initially, all guests are present.
-  for g,var in var_guest_absent.items():
-    var.proto.domain[:] = []
-    var.proto.domain.extend( cp_model.Domain(0, 0).FlattenedIntervals() )
-
-  solver = cp_model.CpSolver()
-  solver.parameters.num_workers = 8
-  solver.parameters.log_search_progress = False
-#      time_limit = min(self._time_limit, algo.remaining_time_parallel())
-#  solver.parameters.max_time_in_seconds = 1.0
-#      guests_room_list = []
-#      solverCallback = ObjectiveSolutionPrinter(instance, algo, guests_room_list, var_guest_room)
-  status = solver.solve(model)
-  if status == cp_model.OPTIMAL:
-    print(f'LBBD: Feasible.', flush=True)
-    return
-  if status != cp_model.INFEASIBLE:
-    print(f'LBBD: Not infeasible.', flush=True)
-    return
-  print(f'LBBD: Infeasible.', flush=True)
-  
-#  cons_guest_absent = {}
-  guests = sorted(var_guest_absent.keys(), key=lambda g: tuple(guest_stay(g)) )
-  remaining_guests = set(guests)
-  if True:
-    print(f'Admission solution is INFEASIBLE. Searching minimum conflicting patient subset among {len(var_guest_absent)}.', flush=True)
-    solver.parameters.max_time_in_seconds = 1.0
-    for g in guests:
-      var_guest_absent[g].proto.domain[:] = []
-      var_guest_absent[g].proto.domain.extend( cp_model.Domain(1, 1).FlattenedIntervals() )
-      solver.solve(model)
-      status = solver.solve(model)
-      if status != cp_model.INFEASIBLE:
-        var_guest_absent[g].proto.domain[:] = []
-        var_guest_absent[g].proto.domain.extend( cp_model.Domain(0, 0).FlattenedIntervals() )
-      else:
-        remaining_guests.discard(g)
-    print(f'Minimal conflicting patient set consists of {len(remaining_guests)} patients: {",".join(map(str, remaining_guests))}', flush=True)
-  else:
-    #print(f'No-good conflicting patient set consists of {len(remaining_guests)} patients: {",".join(map(str, remaining_guests))}')
-    pass
-    
-  return remaining_guests
-
-  
-
-
-
 class RoomsThread(threading.Thread):
 
   def __init__(self, instance, algo, max_num_solutions, time_limit, *arg, **kwargs):
@@ -155,6 +61,7 @@ class RoomsThread(threading.Thread):
       model = cp_model.CpModel()
 
       var_guest_room = {}
+      var_guest_absent = {}
       for g in adm_sol.guests_day:
         g_data = instance.guests[g]
         if g_data.is_occupant:
@@ -167,12 +74,77 @@ class RoomsThread(threading.Thread):
               var_guest_room[g,r] = 0
             else:
               var_guest_room[g,r] = model.new_bool_var(f'PatRoom_{g}_in_{r}')
+          var_guest_absent[g] = model.new_bool_var(f'PatAbsent_{g}')
 
       var_room_day_genderA = {}
       for r in instance.rooms:
         for d in instance.days:
           var_room_day_genderA[r,d] = model.new_bool_var(f'RoomDayGenderA_in_{r}_on_{d}')
 
+      # Every patient is assigned to exactly one room or is absent.
+      cons_assign = {}
+      for g,d in adm_sol.guests_day.items():
+        g_data = instance.guests[g]
+        if not g_data.is_occupant:
+          model.add_exactly_one( [ var_guest_room[g,r] for r in instance.rooms ] + [ var_guest_absent[g] ] )
+
+      # Gender restrictions
+      for r,r_data in instance.rooms.items():
+        for d in instance.days:
+          model.add( sum( var_guest_room[g,r] for g in adm_sol.guests_day if d in adm_sol.guest_stay(g) and instance.guests[g].gender == 'A' ) <= r_data.capacity * var_room_day_genderA[r,d] )
+          model.add( sum( var_guest_room[g,r] for g in adm_sol.guests_day if d in adm_sol.guest_stay(g) and instance.guests[g].gender == 'B' ) + r_data.capacity * var_room_day_genderA[r,d] <= r_data.capacity )
+
+
+      # Now, all guests are present.
+      for g,var in var_guest_absent.items():
+        var.proto.domain[:] = []
+        var.proto.domain.extend( cp_model.Domain(0, 0).FlattenedIntervals() )
+        
+      solver = cp_model.CpSolver()
+
+      # First solve: feasible solution.
+      if algo.check_admission_solutions_feasible:
+        model.Minimize( sum( var_guest_absent.values() ) )
+        solver = cp_model.CpSolver()
+        solver.parameters.num_workers = 2
+#      solver.parameters.log_search_progress = True
+        time_limit = min(self._time_limit, algo.remaining_time_parallel())
+        solver.parameters.max_time_in_seconds = time_limit
+
+        time_started = time.time()
+        status = solver.solve(model)
+        time_solved = time.time() - time_started
+
+#        if solver.best_objective_bound >= 1:
+        print(f'ROOM: CP bound = {solver.best_objective_bound}, obj = {solver.objective_value}')
+        print(f'ROOM: status = {status}')
+        if status == 0 or solver.objective_value >= 1: # We cut if best-found solution is not feasible, not only if we could prove infeasibility.
+          adm_sol.set_rooms_infeasible()
+          infeas,total = algo.event_room_infeasible(adm_sol)
+          print(f'ROOM: CP was infeasible in feasibility check, with violation at least {solver.objective_value}; after {time_solved:.1f}s. [{infeas}/{total} infeasible]', flush=True)
+
+#          print(f'ROOM: CP was infeasible in feasibility check, with violation at least {solver.objective_value}; after {time_solved:.1f}s.')
+#          print(f'Guest assignment is off by {solver.best_objective_bound}.')
+          algo.add_room_cut( adm_sol.guests_day, max(1, solver.best_objective_bound) ) # The violation is either the dual bound or 1 if we ran into a time limit.
+
+          continue
+#        else:
+          # Preserve this solution for the actual solve.
+#          for var in var_guest_room.values():
+#            if not isinstance(var, int):
+#              model.AddHint(var, solver.value(var))
+#          for var in var_room_day_genderA.values():
+#            if not isinstance(var, int):
+#              model.AddHint(var, solver.value(var))
+
+      # Augment for second solve.
+  
+      # Now, all guests are present.
+#      for g,var in var_guest_absent.items():
+#        var.proto.domain[:] = []
+#        var.proto.domain.extend( cp_model.Domain(0, 0).FlattenedIntervals() )
+
+      # Variables for ages in room on day.
       var_room_day_age = {}
       var_room_day_agediff = {}
       for r in instance.rooms:
@@ -180,19 +152,6 @@ class RoomsThread(threading.Thread):
           for age in range(len(instance.age_groups)):
             var_room_day_age[r,d,age] = model.new_bool_var(f'RoomDayAge_{r}_on_{d}_has_{age}')
           var_room_day_agediff[r,d] = model.new_int_var(0, len(instance.age_groups) - 1, f'RoomDayAgediff_{r}_on_{d}_diff_{age}')
-
-      # Every patient is assigned to exactly one room.
-      cons_assign = {}
-      for g,d in adm_sol.guests_day.items():
-        g_data = instance.guests[g]
-        if not g_data.is_occupant:
-          model.add_exactly_one(var_guest_room[g,r] for r in instance.rooms)
-
-      # Gender restrictions
-      for r,r_data in instance.rooms.items():
-        for d in instance.days:
-          model.add( sum( var_guest_room[g,r] for g in adm_sol.guests_day if d in adm_sol.guest_stay(g) and instance.guests[g].gender == 'A' ) <= r_data.capacity * var_room_day_genderA[r,d] )
-          model.add( sum( var_guest_room[g,r] for g in adm_sol.guests_day if d in adm_sol.guest_stay(g) and instance.guests[g].gender == 'B' ) + r_data.capacity * var_room_day_genderA[r,d] <= r_data.capacity )
 
       # Age indicators
       for key,var in var_guest_room.items():
@@ -217,22 +176,42 @@ class RoomsThread(threading.Thread):
         for d in instance.days:
           objective.append( instance.weights['room_mixed_age'] * var_room_day_agediff[r,d] )
       model.Minimize( sum(objective) )
+          
+  
+      # Preserve previous solution for the actual solve.
+      if algo.check_admission_solutions_feasible:
+        for var in var_guest_room.values():
+          if not isinstance(var, int):
+            model.AddHint(var, solver.value(var))
+        for var in var_room_day_genderA.values():
+          if not isinstance(var, int):
+            model.AddHint(var, solver.value(var))
+        for r in instance.rooms:
+          for d in instance.days:
+            for age in range(len(instance.age_groups)):
+              model.AddHint(var_room_day_age[r,d,age], 1)
+            model.AddHint(var_room_day_agediff[r,d], len(instance.age_groups) - 1)
 
-#  model.export_to_file('prob-rooms.txt')
-
-      solver = cp_model.CpSolver()
-      solver.parameters.num_workers = 2
+#      solver = cp_model.CpSolver()
+#      solver.parameters.num_workers = 2
 #      solver.parameters.log_search_progress = True
       time_limit = min(self._time_limit, algo.remaining_time_parallel())
       solver.parameters.max_time_in_seconds = time_limit
       guests_room_list = []
       solverCallback = ObjectiveSolutionPrinter(instance, algo, guests_room_list, var_guest_room)
+
+      time_started = time.time()
+
       status = solver.solve(model, solverCallback)
+
+      time_solved = time.time() - time_started
 
       if not guests_room_list:
         adm_sol.set_rooms_infeasible()
         infeas,total = algo.event_room_infeasible(adm_sol)
-        print(f'ROOM: CP was infeasible. [{infeas}/{total} infeasible]', flush=True)
+        print(f'ROOM: CP was infeasible after {time_solved:.1f}s. [{infeas}/{total} infeasible]', flush=True)
+        assert False
+        sys.exit(1)
       else:
         adm_sol.set_rooms_feasible()
         algo.event_room_feasible(adm_sol)

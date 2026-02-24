@@ -4,7 +4,6 @@ import time
 from gurobipy import *
 from data import *
 from solution import *
-from rooms import check_room_feasible
 
 def isFixedVar(var):
   return isinstance(var, int)
@@ -235,21 +234,11 @@ class AdmissionsThread(threading.Thread):
         vals3 = model.cbGetSolution( [ var for var in model._var_theater_opening.values() if not isFixedVar(var) ] )
         shifts_theater = dict( [ (key,int(val + 0.5)) for key,val in zip(keys3, vals3) if val > 0.01 ] )
  
-#        remaining_patients = None
-#        if self._algo.check_admission_solutions_feasible:
-#          remaining_patients = check_room_feasible(model._instance, self._algo, patients_day)
-#          if remaining_patients is not None:
-#           print(remaining_patients)
-#            model.cbLazy( sum( model._var_patient_day[ p, patients_day[p] ] for p in remaining_patients ) <= len(remaining_patients) - 1 )
-#print(f'Adding {sum( model._var_patient_day[ p, patients_day[p] ] for p in remaining_patients ) <= len(remaining_patients) - 1}')
-
-#        if remaining_patients is None:
         solution = self._algo.create_admission_solution(self._room_capacity_reduction, patients_day, self._patients_days_care_bound)
         print(f'ADM{self._label}: {solution}; dual bound: {lower_bound}', flush=True)
 
         if self._algo.check_admission_solutions_feasible and model.cbGetSolution( model._var_feasible) < 0.99:
           # Cut off current solution
-#          print(f'Indicator is 0. Assigned patients = {patients_day}')
           keys4 = [ key for key,var in model._var_patient_unscheduled.items() if not isFixedVar(var) ]
           vals4 = model.cbGetSolution( [ var for var in model._var_patient_unscheduled.values() if not isFixedVar(var) ] )
           unscheduled_patients = [ key for key,val in zip(keys4, vals4) if val > 0.5 ]
@@ -263,9 +252,26 @@ class AdmissionsThread(threading.Thread):
               all_vals[i] = 1.0
           model.cbSetSolution( all_vars, all_vals )
           model.cbUseSolution()
+
+
+          # Check for cuts
+          for cut in self._algo.room_cuts:
+            violation = cut[1]
+#            print(f'Comparing {cut} with {solution.guests_day}...')
+            for g,d in cut[0].items():
+              if solution.guests_day.get(g, -1) != d:
+                violation -= 1
+                if violation <= 0:
+                  break
+            if violation > 0:
+              print(f'Adding cut {cut}')
+              model.cbLazy( sum( model._var_patient_day[ g,d ] for g,d in cut[0].items() if (g,d) in model._var_patient_day ) <= sum( 1 for g,d in cut[0].items() if (g,d) in model._var_patient_day   ) - cut[1] )
+              
         else:
 #          print(f'Indicator = {model.cbGetSolution( model._var_feasible)}')
           pass
+
+
 
       elif where == GRB.Callback.MIP:
         lower_bound = model.cbGet(GRB.Callback.MIP_OBJBND)

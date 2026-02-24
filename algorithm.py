@@ -49,6 +49,7 @@ class Algorithm:
     self._best_lower_bound = 0.0
 
     self._check_admission_solutions_feasible = check_admission_solutions_feasible
+    self._room_cuts = []
 
   def create_admission_solution(self, room_capacity_reduction, patients_day, patients_days_care_bound):
     with self._admission_solutions_lock:
@@ -226,6 +227,13 @@ class Algorithm:
   def admission_solutions(self):
     return self._admission_solutions_data
 
+  @property
+  def room_cuts(self):
+    return self._room_cuts
+
+  def add_room_cut(self, guests_day, rhs):
+    self._room_cuts.append( (guests_day.copy(), rhs) )
+
 
 class CareCostsThread(threading.Thread):
 
@@ -248,7 +256,7 @@ class CareCostsThread(threading.Thread):
 def solve(instance, output_file_name, length_total, length_final_phase, num_room_attempts, heuristic_local, heuristic_init, check_admission_solutions_feasible):
   num_care_cost_threads = 3
   num_final_threads = 4
-  rooms_time_limit = 5.0
+  rooms_time_limit = 20.0 # TODO: was 5.0
   rooms_max_num_solutions = 10
   nurses_time_limit = 15.0
   max_num_incumbents = 100
